@@ -309,6 +309,16 @@ jobs:
           path.write_text(code, encoding='utf-8')
           print('Patched four CI-only reporter.cpp ranges conversions')
           PY
+          # Clang's module-aware compilation requires explicit declarations.
+          python3 - <<'PY'
+          from pathlib import Path
+          path = Path("src/core/hle/service/nfc/common/amiibo_crypto.cpp")
+          source = path.read_text(encoding="utf-8")
+          if "#include <string.h>" not in source:
+              if source.count("#include <array>") != 1:
+                  raise SystemExit("Unexpected NFC source header layout")
+              path.write_text(source.replace("#include <array>", "#include <array>\n#include <string.h>"), encoding="utf-8")
+          PY
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER=clang-23 -DCMAKE_CXX_COMPILER=clang++-23 \
             -DYUZU_USE_BUNDLED_QT=OFF "-DQt6_DIR=$QT_ROOT_DIR/lib/cmake/Qt6" \
@@ -411,6 +421,20 @@ jobs:
           # AppleClang is rejected by Eden's CompilerChecks.cmake; use Homebrew LLVM.
           LLVM_PREFIX="$(brew --prefix llvm)"
           "$LLVM_PREFIX/bin/clang++" --version
+          # CMake execute_process runs multiple COMMAND entries concurrently.
+          # Create MIG output directories before launching the generator.
+          python3 - <<'PY'
+          from pathlib import Path
+          path = Path("src/dynarmic/src/dynarmic/CMakeLists.txt")
+          source = path.read_text(encoding="utf-8")
+          for arch in ("x64", "arm64"):
+              old = '        execute_process(\n            COMMAND\n                mkdir -p "${CMAKE_CURRENT_SOURCE_DIR}/backend/' + arch + '/mig"\n            COMMAND'
+              new = '        file(MAKE_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/backend/' + arch + '/mig")\n        execute_process(\n            COMMAND'
+              if source.count(old) != 1:
+                  raise SystemExit(f"Unexpected upstream MIG generation rule: {arch}")
+              source = source.replace(old, new)
+          path.write_text(source, encoding="utf-8")
+          PY
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
             "-DCMAKE_C_COMPILER=$LLVM_PREFIX/bin/clang" \
             "-DCMAKE_CXX_COMPILER=$LLVM_PREFIX/bin/clang++" \
@@ -426,6 +450,7 @@ jobs:
             -DVulkanMemoryAllocator_FORCE_BUNDLED=ON \
             -DVulkanHeaders_FORCE_BUNDLED=ON \
             -DVulkanUtilityLibraries_FORCE_BUNDLED=ON
+          test -s src/dynarmic/src/dynarmic/backend/arm64/mig/mach_exc_server.h
           # sirit v1.0.5 uses std::abort() without including <cstdlib>.
           # Homebrew LLVM's libc++ correctly rejects this; patch only the
           # vendored CI dependency, never the mirrored upstream source.
