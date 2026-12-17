@@ -325,6 +325,7 @@ jobs:
             -DBUILD_TESTING=OFF -DYUZU_TESTS=OFF -DENABLE_WERROR=OFF \
             -DYUZU_ROOM=OFF -DYUZU_CMD=OFF -DENABLE_LIBUSB=OFF \
             -DENABLE_UPDATE_CHECKER=OFF \
+            -DYUZU_USE_BUNDLED_OPENSSL=ON \
             -DYUZU_USE_BUNDLED_SDL3=ON -Denet_FORCE_BUNDLED=ON \
             -Dfmt_FORCE_BUNDLED=ON -Dxbyak_FORCE_BUNDLED=ON \
             -DVulkanMemoryAllocator_FORCE_BUNDLED=ON \
@@ -420,6 +421,8 @@ jobs:
           MOLTENVK="$(brew --prefix molten-vk)/lib/libMoltenVK.dylib"
           # AppleClang is rejected by Eden's CompilerChecks.cmake; use Homebrew LLVM.
           LLVM_PREFIX="$(brew --prefix llvm)"
+          MACOS_SDK="$(xcrun --sdk macosx --show-sdk-path)"
+          test -d "$MACOS_SDK"
           "$LLVM_PREFIX/bin/clang++" --version
           # CMake execute_process runs multiple COMMAND entries concurrently.
           # Create MIG output directories before launching the generator.
@@ -439,10 +442,12 @@ jobs:
             "-DCMAKE_C_COMPILER=$LLVM_PREFIX/bin/clang" \
             "-DCMAKE_CXX_COMPILER=$LLVM_PREFIX/bin/clang++" \
             -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 \
+            "-DCMAKE_OSX_SYSROOT=$MACOS_SDK" \
             "-DQt6_DIR=$QT_PREFIX/lib/cmake/Qt6" \
             "-DCMAKE_PREFIX_PATH=$QT_PREFIX;$(brew --prefix openssl@3)" \
             "-DMOLTENVK_LIBRARY=$MOLTENVK" \
             -DYUZU_USE_BUNDLED_MOLTENVK=OFF \
+            -DYUZU_USE_BUNDLED_OPENSSL=ON \
             -DBUILD_TESTING=OFF -DYUZU_TESTS=OFF -DENABLE_WERROR=OFF \
             -DYUZU_ROOM=OFF -DYUZU_CMD=OFF -DENABLE_LIBUSB=OFF \
             -DENABLE_UPDATE_CHECKER=OFF \
@@ -450,7 +455,24 @@ jobs:
             -DVulkanMemoryAllocator_FORCE_BUNDLED=ON \
             -DVulkanHeaders_FORCE_BUNDLED=ON \
             -DVulkanUtilityLibraries_FORCE_BUNDLED=ON
-          test -s src/dynarmic/src/dynarmic/backend/arm64/mig/mach_exc_server.h
+          # CMake configured successfully on the previous runner but its MIG output
+          # was absent or empty. Use Xcode's SDK and generator explicitly if needed.
+          MIG_DIR="$PWD/src/dynarmic/src/dynarmic/backend/arm64/mig"
+          DEFS="$MACOS_SDK/System/Library/Frameworks/Kernel.framework/Headers/mach/mach_exc.defs"
+          if ! test -s "$MIG_DIR/mach_exc_server.h" || ! test -s "$MIG_DIR/mach_exc_server.c" || ! test -s "$MIG_DIR/mach_exc_user.h" || ! test -s "$MIG_DIR/mach_exc_user.c"; then
+            echo "::warning::CMake MIG output incomplete; regenerating with Xcode SDK."
+            test -f "$DEFS"
+            mkdir -p "$MIG_DIR"
+            xcrun --sdk macosx mig -arch arm64 -isysroot "$MACOS_SDK" \
+              -user "$MIG_DIR/mach_exc_user.c" -header "$MIG_DIR/mach_exc_user.h" \
+              -server "$MIG_DIR/mach_exc_server.c" -sheader "$MIG_DIR/mach_exc_server.h" "$DEFS"
+          fi
+          for file in mach_exc_server.h mach_exc_server.c mach_exc_user.h mach_exc_user.c; do
+            if ! test -s "$MIG_DIR/$file"; then
+              echo "::error::Missing or empty MIG output: $MIG_DIR/$file"
+              exit 1
+            fi
+          done
           # sirit v1.0.5 uses std::abort() without including <cstdlib>.
           # Homebrew LLVM's libc++ correctly rejects this; patch only the
           # vendored CI dependency, never the mirrored upstream source.
