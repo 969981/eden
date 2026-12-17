@@ -209,7 +209,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y clang-23 lld-23
           clang-23 --version
-          python3 -m pip install --break-system-packages "cmake>=3.31,<4"
+          # CMake 4.5 scans Qt AUTOMOC-generated translation units for module imports.
+          python3 -m pip install --break-system-packages "cmake==4.5.1"
+          cmake --version
+          python3 -c 'import cmake; assert cmake.__version__ == "4.5.1"'
       - name: Install Ubuntu-compatible Qt 6.8.3
         uses: jurplel/install-qt-action@v4
         with:
