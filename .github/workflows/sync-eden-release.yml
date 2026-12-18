@@ -109,7 +109,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: upstream-master
+          ref: ${{ needs.sync.outputs.commit }}
           submodules: recursive
       - uses: msys2/setup-msys2@v2
         with:
@@ -184,7 +184,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: upstream-master
+          ref: ${{ needs.sync.outputs.commit }}
           submodules: recursive
       - name: Install Linux build dependencies
         shell: bash
@@ -322,7 +322,20 @@ jobs:
                   raise SystemExit("Unexpected NFC source header layout")
               path.write_text(source.replace("#include <array>", "#include <array>\n#include <string.h>"), encoding="utf-8")
           PY
+          # Keep common's module dependency public: frontend_common/config.h imports
+          # common modules, so consumers must not get a second synthetic BMI target.
+          python3 - <<'PY'
+          from pathlib import Path
+          path = Path("src/frontend_common/CMakeLists.txt")
+          old = "PUBLIC core SimpleIni::SimpleIni\n    PRIVATE common Boost::headers"
+          new = "PUBLIC core SimpleIni::SimpleIni common\n    PRIVATE Boost::headers"
+          code = path.read_text(encoding="utf-8")
+          if code.count(old) + code.count(new) != 1:
+              raise SystemExit("Unexpected frontend_common link interface; review module workaround")
+          path.write_text(code.replace(old, new), encoding="utf-8")
+          PY
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
             -DCMAKE_C_COMPILER=clang-23 -DCMAKE_CXX_COMPILER=clang++-23 \
             -DYUZU_USE_BUNDLED_QT=OFF "-DQt6_DIR=$QT_ROOT_DIR/lib/cmake/Qt6" \
             -DBUILD_TESTING=OFF -DYUZU_TESTS=OFF -DENABLE_WERROR=OFF \
@@ -400,7 +413,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: upstream-master
+          ref: ${{ needs.sync.outputs.commit }}
           submodules: recursive
 
       - name: Install macOS dependencies
