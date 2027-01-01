@@ -176,168 +176,64 @@ jobs:
           retention-days: 7
 
   linux:
-    name: Linux x64 (Ubuntu 24.04)
+    name: Linux x64 (Ubuntu 26.10)
     needs: sync
     if: needs.sync.outputs.changed == 'true'
     runs-on: ubuntu-24.04
+    # Match upstream's Ubuntu 26.10 + GCC16 configuration rather than its
+    # unsupported Ubuntu 24.04/Clang23/libstdc++14 combination.
+    container: ubuntu:26.10@sha256:29ac5e68db830ab61b7d77c1ffdb78c73f0631de88a5d77bf4399868f64f38dd
     timeout-minutes: 240
+    defaults:
+      run:
+        shell: bash
     steps:
+      - name: Install upstream Ubuntu build dependencies
+        run: |
+          set -euo pipefail
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update
+          apt-get install -y ca-certificates curl git python3 tar gzip
+          # Dependency baseline follows Eden-CI/Workflow's .ci/deps/debian.sh.
+          apt-get install -y \
+            autoconf automake glslang-tools gcc-16 g++-16 ninja-build \
+            qt6-tools-dev qt6-base-dev-tools libtool nasm pkg-config spirv-headers \
+            libglu1-mesa-dev libhidapi-dev libpulse-dev libudev-dev \
+            libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 \
+            libxcb-xinerama0 libxcb-xkb1 libxext-dev libxkbcommon-x11-0 mesa-common-dev \
+            qt6-base-private-dev libenet-dev libsimpleini-dev \
+            liblz4-dev libzstd-dev libssl-dev libavfilter-dev libavcodec-dev \
+            libswscale-dev zlib1g-dev libva-dev libvdpau-dev \
+            libcubeb-dev libvulkan-dev libusb-1.0-0-dev \
+            libqt6core5compat6 libquazip1-qt6-dev libopus-dev qt6-charts-dev \
+            libfrozen-dev libvulkan-memory-allocator-dev libsdl3-dev \
+            libasound2t64 libboost-context-dev libboost-fiber-dev \
+            vulkan-utility-libraries-dev
+          # CMake version required by the official GUI build. Verify
+          # the official Kitware archive digest before extracting.
+          CMAKE_TAR=cmake-4.5.1-linux-x86_64.tar.gz
+          curl --fail --show-error --silent --location --retry 3 \
+            "https://github.com/Kitware/CMake/releases/download/v4.5.1/$CMAKE_TAR" \
+            -o "/tmp/$CMAKE_TAR"
+          printf '%s  %s\n' 83b71181fb62b4fe8f26067a9321448572e7a43bd04ff6c7f54a24c33698f16d "/tmp/$CMAKE_TAR" | sha256sum -c -
+          tar -xzf "/tmp/$CMAKE_TAR" -C /opt
+          echo /opt/cmake-4.5.1-linux-x86_64/bin >> "$GITHUB_PATH"
+          gcc-16 --version
+          g++-16 --version
+          test "$(g++-16 -dumpversion | cut -d. -f1)" = 16
+          grep -Fx 'VERSION_ID="26.10"' /etc/os-release
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.sync.outputs.commit }}
           submodules: recursive
-      - name: Install Linux build dependencies
-        shell: bash
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            autoconf automake build-essential clang git glslang-tools \
-            libglu1-mesa-dev libhidapi-dev libpulse-dev libtool libudev-dev \
-            nasm ninja-build libxcb-icccm4 libxcb-image0 libxcb-keysyms1 \
-            libxcb-render-util0 libxcb-xinerama0 libxcb-xkb1 libxext-dev \
-            libxkbcommon-dev libxkbcommon-x11-dev libxkbcommon-x11-0 \
-            libxcb-cursor0 libfmt-dev liblz4-dev \
-            nlohmann-json3-dev libzstd-dev libssl-dev libavfilter-dev \
-            libavcodec-dev libswscale-dev pkg-config zlib1g-dev libva-dev \
-            libvdpau-dev libvulkan-dev spirv-tools spirv-headers \
-            libusb-1.0-0-dev libboost-dev libboost-fiber-dev \
-            libboost-context-dev libopus-dev libasound2-dev libgl1-mesa-dev \
-            libzip-dev
-          # Upstream now rejects Ubuntu's GCC 13. Clang >=19 is mandatory.
-          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/trusted.gpg.d/apt.llvm.org.asc >/dev/null
-          echo 'deb http://apt.llvm.org/noble/ llvm-toolchain-noble-23 main' | sudo tee /etc/apt/sources.list.d/llvm-23.list
-          sudo apt-get update
-          sudo apt-get install -y clang-23 lld-23
-          clang-23 --version
-          # CMake 4.5 scans Qt AUTOMOC-generated translation units for module imports.
-          python3 -m pip install --break-system-packages "cmake==4.5.1"
-          cmake --version
-          python3 -c 'import cmake; assert cmake.__version__ == "4.5.1"'
-      - name: Install Ubuntu-compatible Qt 6.8.3
-        uses: jurplel/install-qt-action@v4
-        with:
-          version: '6.8.3'
-          host: linux
-          target: desktop
-          arch: linux_gcc_64
-          modules: qtcharts
-          cache: true
       - name: Configure and compile Linux GUI
         run: |
           set -euo pipefail
-          # Do not use upstream prebuilt Qt 6.11.3 (requires GLIBC_2.43).
-          # Qt 6.8.3 official Linux package meets Eden's Qt >= 6.5 requirement.
-          test -f "$QT_ROOT_DIR/lib/cmake/Qt6/Qt6Config.cmake"
-          ldd "$QT_ROOT_DIR/lib/libQt6Gui.so.6" | tee /tmp/qt-linux-ldd.txt
-          if grep -q 'not found' /tmp/qt-linux-ldd.txt; then
-            echo "::error::Pinned Qt cannot run on the Ubuntu 24.04 runner."
-            exit 1
-          fi
-          # Fix upstream's std::jthread bind_front(stop_token) invocation: jthread
-          # prepends its stop_token, which makes this member bind non-invocable.
-          # Apply only to the checked-out CI source; fail closed if it changes.
-          python3 - <<'PY'
-          from pathlib import Path
-          path = Path("src/core/hle/service/glue/time/worker.cpp")
-          old = "m_thread = std::jthread(std::bind_front(&TimeWorker::ThreadFunc, this));"
-          new = "m_thread = std::jthread([this](std::stop_token token) { ThreadFunc(token); });"
-          code = path.read_text(encoding="utf-8")
-          if code.count(old) != 1:
-              raise SystemExit("Unexpected upstream TimeWorker signature; review CI workaround")
-          path.write_text(code.replace(old, new), encoding="utf-8")
-          print("Patched CI-only TimeWorker stop-token invocation")
-          PY
-          # Linux Clang 23 + libstdc++14 cannot format NcaID (std::array<u8,16>)
-          # directly. Use the same hex conversion already used by this function.
-          # This is a build-only working-tree patch: upstream-master is not changed.
-          python3 - <<'PY'
-          from pathlib import Path
-          path = Path("src/core/file_sys/registered_cache.cpp")
-          old = 'LOG_DEBUG(Loader, "Decoded {} bytes, nca id {}", hash_len, id);'
-          new = 'LOG_DEBUG(Loader, "Decoded {} bytes, nca id {}", hash_len, Common::HexToString(id, false));'
-          source = path.read_text(encoding="utf-8")
-          # Create() and Delete() each have this exact logging call.
-          # Replace both, but refuse unexpected upstream refactors.
-          if source.count(old) + source.count(new) != 2:
-              raise SystemExit("Unexpected registered_cache.cpp NcaID logging sites")
-          if old in source:
-              path.write_text(source.replace(old, new), encoding="utf-8")
-          print("Verified both CI-only NcaID-to-hex logging sites")
-          PY
-          # Same std::array<u8, 16> formatting bug exists in the NAX/xts
-          # constructor. This header already provides HexToString().
-          python3 - <<'PY'
-          from pathlib import Path
-          path = Path("src/core/file_sys/xts_archive.cpp")
-          old = 'LOG_DEBUG(Loader, "Decoded {} bytes, nca id {}", hash_len, nca_id);'
-          new = 'LOG_DEBUG(Loader, "Decoded {} bytes, nca id {}", hash_len, Common::HexToString(nca_id, false));'
-          source = path.read_text(encoding="utf-8")
-          if source.count(old) + source.count(new) != 1:
-              raise SystemExit("Unexpected xts_archive.cpp NAX logging site; review upstream source")
-          if old in source:
-              path.write_text(source.replace(old, new), encoding="utf-8")
-          print("Verified CI-only NAX NcaID-to-hex logging site")
-          PY
-          # Clang 23 + libstdc++ 14 cannot format the fixed-size std::array
-          # used for SSID logging directly; format its meaningful byte range.
-          # Patch only this CI checkout, not the mirrored upstream-master.
-          python3 - <<'PY'
-          from pathlib import Path
-          path = Path("src/core/hle/service/nifm/nifm.cpp")
-          before = 'LOG_INFO(Service_NIFM, "ssid={} lenght={}", wifi.ssid, wifi.ssid_length);'
-          after = 'LOG_INFO(Service_NIFM, "ssid={} lenght={}", std::string_view(wifi.ssid.data(), wifi.ssid_length), wifi.ssid_length);'
-          code = path.read_text(encoding="utf-8")
-          if code.count(before) + code.count(after) != 1:
-              raise SystemExit("Unexpected NIFM logging signature; review CI workaround")
-          if before in code:
-              path.write_text(code.replace(before, after), encoding="utf-8")
-          print("Verified CI-only NIFM SSID string_view log formatting")
-          PY
-          # Clang 23 + libstdc++14 rejects ranges::to piping in reporter.cpp.
-          # Replace four report-only conversions with equivalent explicit loops in CI checkout.
-          python3 - <<'PY'
-          from pathlib import Path
-          path = Path('src/core/reporter.cpp')
-          code = path.read_text(encoding='utf-8')
-          replacements = [
-              ("        backtrace_out = (*backtrace) | std::ranges::views::transform([](u64 entry) {\n                            return std::format(\"{:016X}\", entry);\n                        }) |\n                        std::ranges::to<std::vector<std::string>>();", "        backtrace_out.emplace();\n        backtrace_out->reserve(backtrace->size());\n        for (const auto entry : *backtrace) {\n            backtrace_out->push_back(std::format(\"{:016X}\", entry));\n        }"),
-              ("    out.applet_normal_data = normal_channel | std::ranges::views::transform([](const auto& data) {\n                                 return Common::HexToString(data);\n                             }) |\n                             std::ranges::to<std::vector<std::string>>();", "    out.applet_normal_data.reserve(normal_channel.size());\n    for (const auto& entry : normal_channel) {\n        out.applet_normal_data.push_back(Common::HexToString(entry));\n    }"),
-              ("    out.applet_interactive_data =\n        interactive_channel | std::ranges::views::transform([](const auto& data) {\n            return Common::HexToString(data);\n        }) |\n        std::ranges::to<std::vector<std::string>>();", "    out.applet_interactive_data.reserve(interactive_channel.size());\n    for (const auto& entry : interactive_channel) {\n        out.applet_interactive_data.push_back(Common::HexToString(entry));\n    }"),
-              ("    out.play_report_data = data | std::ranges::views::transform([](const auto& d) {\n                               return Common::HexToString(d);\n                           }) |\n                           std::ranges::to<std::vector<std::string>>();", "    out.play_report_data.reserve(data.size());\n    for (const auto& entry : data) {\n        out.play_report_data.push_back(Common::HexToString(entry));\n    }"),
-          ]
-          for old, new in replacements:
-              if code.count(old) != 1:
-                  raise SystemExit('Unexpected reporter.cpp ranges conversion; review upstream before applying workaround')
-              code = code.replace(old, new)
-          path.write_text(code, encoding='utf-8')
-          print('Patched four CI-only reporter.cpp ranges conversions')
-          PY
-          # Clang's module-aware compilation requires explicit declarations.
-          python3 - <<'PY'
-          from pathlib import Path
-          path = Path("src/core/hle/service/nfc/common/amiibo_crypto.cpp")
-          source = path.read_text(encoding="utf-8")
-          if "#include <string.h>" not in source:
-              if source.count("#include <array>") != 1:
-                  raise SystemExit("Unexpected NFC source header layout")
-              path.write_text(source.replace("#include <array>", "#include <array>\n#include <string.h>"), encoding="utf-8")
-          PY
-          # Keep common's module dependency public: frontend_common/config.h imports
-          # common modules, so consumers must not get a second synthetic BMI target.
-          python3 - <<'PY'
-          from pathlib import Path
-          path = Path("src/frontend_common/CMakeLists.txt")
-          old = "PUBLIC core SimpleIni::SimpleIni\n    PRIVATE common Boost::headers"
-          new = "PUBLIC core SimpleIni::SimpleIni common\n    PRIVATE Boost::headers"
-          code = path.read_text(encoding="utf-8")
-          if code.count(old) + code.count(new) != 1:
-              raise SystemExit("Unexpected frontend_common link interface; review module workaround")
-          path.write_text(code.replace(old, new), encoding="utf-8")
-          PY
+          cmake --version
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
-            -DCMAKE_C_COMPILER=clang-23 -DCMAKE_CXX_COMPILER=clang++-23 \
-            -DYUZU_USE_BUNDLED_QT=OFF "-DQt6_DIR=$QT_ROOT_DIR/lib/cmake/Qt6" \
+            -DCMAKE_C_COMPILER=gcc-16 -DCMAKE_CXX_COMPILER=g++-16 \
+            -DYUZU_USE_BUNDLED_QT=OFF \
             -DBUILD_TESTING=OFF -DYUZU_TESTS=OFF -DENABLE_WERROR=OFF \
             -DYUZU_ROOM=OFF -DYUZU_CMD=OFF -DENABLE_LIBUSB=OFF \
             -DENABLE_UPDATE_CHECKER=OFF \
@@ -349,29 +245,30 @@ jobs:
           QT_CMAKE_DIR="$(sed -nE 's/^Qt6_DIR:[^=]+=(.*)$/\1/p' build/CMakeCache.txt)"
           test -n "$QT_CMAKE_DIR"
           test -f "$QT_CMAKE_DIR/Qt6Config.cmake"
-          test "$(realpath "$QT_CMAKE_DIR")" = "$(realpath "$QT_ROOT_DIR/lib/cmake/Qt6")"
           echo "Verified configured Qt: $QT_CMAKE_DIR"
           cmake --build build --target yuzu --parallel 3
           test -x build/bin/eden
       - name: Package Ubuntu archive
-        shell: bash
         run: |
           set -euo pipefail
           mkdir -p dist/linux dist/packages
           cp -a build/bin/. dist/linux/
           cp LICENSE.txt dist/linux/
 
-          # Ship matching Qt libraries and plugins; Ubuntu's system Qt is too old.
-          QT_CMAKE_DIR="$(sed -nE 's/^Qt6_DIR:[^=]+=(.*)$/\1/p' build/CMakeCache.txt)"
-          test -n "$QT_CMAKE_DIR"
-          QT_PREFIX="$(realpath "$QT_CMAKE_DIR/../../..")"
-          echo "Packaging Qt from $QT_PREFIX"
-          test -e "$QT_PREFIX/lib/libQt6Core.so.6"
-          test -d "$QT_PREFIX/plugins/platforms"
+          # System Qt is provided by 26.10, as upstream expects. Bundle its
+          # matching libraries/plugins as in the previous portable TAR.GZ.
+          if QT_PATHS="$(command -v qtpaths6 || command -v qtpaths)"; then
+            QT_LIB="$("$QT_PATHS" --query QT_INSTALL_LIBS)"
+            QT_PLUGINS="$("$QT_PATHS" --query QT_INSTALL_PLUGINS)"
+          else
+            QT_LIB="$(qmake6 -query QT_INSTALL_LIBS)"
+            QT_PLUGINS="$(qmake6 -query QT_INSTALL_PLUGINS)"
+          fi
+          test -e "$QT_LIB/libQt6Core.so.6"
+          test -f "$QT_PLUGINS/platforms/libqxcb.so"
           mkdir -p dist/linux/qt/lib dist/linux/qt/plugins
-          cp -a "$QT_PREFIX"/lib/libQt6*.so* dist/linux/qt/lib/
-          cp -a "$QT_PREFIX"/plugins/. dist/linux/qt/plugins/
-          test -f dist/linux/qt/plugins/platforms/libqxcb.so
+          cp -a "$QT_LIB"/libQt6*.so* dist/linux/qt/lib/
+          cp -a "$QT_PLUGINS"/. dist/linux/qt/plugins/
 
           cat > dist/linux/run-eden.sh <<'EOF'
           #!/usr/bin/env bash
@@ -389,14 +286,20 @@ jobs:
             echo "::error::A Linux runtime dependency is missing."
             exit 1
           fi
+          env LD_LIBRARY_PATH="$PWD/dist/linux/qt/lib" ldd dist/linux/qt/plugins/platforms/libqxcb.so | tee /tmp/eden-xcb-ldd.txt
+          if grep -q 'not found' /tmp/eden-xcb-ldd.txt; then
+            echo "::error::A Qt xcb runtime dependency is missing."
+            exit 1
+          fi
           printf '%s\n' \
-            "Eden experimental Linux x86_64 build (Ubuntu 24.04)." \
-            "Start with ./run-eden.sh to use the bundled Qt 6.8.3 libraries and plugins." \
-            "This is NOT an AppImage; compatible system FFmpeg, Vulkan and other runtime libraries are still required." \
+            "Eden experimental Linux x86_64 build (Ubuntu 26.10; GCC 16)." \
+            "Start with ./run-eden.sh to use the bundled matching Qt libraries and plugins." \
+            "This is NOT an AppImage and is NOT built for Ubuntu 24.04." \
+            "Compatible system FFmpeg, Vulkan and other runtime libraries are still required." \
             "No games, firmware or keys included. Source: ${{ needs.sync.outputs.commit }}" \
             > dist/linux/README-REQUIREMENTS.txt
-          tar -czf dist/packages/Eden-Linux-x64-Ubuntu24.04.tar.gz -C dist/linux .
-          test -s dist/packages/Eden-Linux-x64-Ubuntu24.04.tar.gz
+          tar -czf dist/packages/Eden-Linux-x64-Ubuntu26.10.tar.gz -C dist/linux .
+          test -s dist/packages/Eden-Linux-x64-Ubuntu26.10.tar.gz
       - uses: actions/upload-artifact@v4
         with:
           name: package-linux-x64
@@ -582,7 +485,7 @@ jobs:
           set -euo pipefail
           cd dist
           WINDOWS="Eden-Windows-x64-MinGW.zip"
-          LINUX="Eden-Linux-x64-Ubuntu24.04.tar.gz"
+          LINUX="Eden-Linux-x64-Ubuntu26.10.tar.gz"
           MACOS="Eden-macOS-ARM64.dmg"
           test -s "$WINDOWS"
           test -s "$LINUX"
@@ -600,7 +503,7 @@ jobs:
           All packages are built from the same upstream commit:
 
           - Windows x64: MinGW portable ZIP with Qt and DLL runtime dependencies.
-          - Linux x64: Ubuntu 24.04 TAR.GZ; requires system libraries, **not** an AppImage.
+          - Linux x64: Ubuntu 26.10 TAR.GZ; requires compatible system libraries, **not** an AppImage or a 24.04 build.
           - macOS ARM64: experimental DMG with ad-hoc signed app; **not** notarized.
           - SHA256SUMS.txt provides package hashes.
 
