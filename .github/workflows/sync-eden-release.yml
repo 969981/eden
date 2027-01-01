@@ -241,6 +241,7 @@ jobs:
             -DYUZU_USE_BUNDLED_SDL3=ON -Denet_FORCE_BUNDLED=ON \
             -Dfmt_FORCE_BUNDLED=ON -Dxbyak_FORCE_BUNDLED=ON \
             -DVulkanMemoryAllocator_FORCE_BUNDLED=ON \
+            -DVulkanHeaders_FORCE_BUNDLED=ON \
             -DVulkanUtilityLibraries_FORCE_BUNDLED=ON
           QT_CMAKE_DIR="$(sed -nE 's/^Qt6_DIR:[^=]+=(.*)$/\1/p' build/CMakeCache.txt)"
           test -n "$QT_CMAKE_DIR"
