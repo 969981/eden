@@ -237,7 +237,11 @@ jobs:
       - name: Seed CPM with exact upstream TZDB archive
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "${{ needs.sync.outputs.commit }}"
+          test "$(pwd -P)" = "$(realpath "$GITHUB_WORKSPACE")"
+          # Checkout uses a temporary HOME; trust only this exact job workspace
+          # for the source SHA check and subsequent CMake Git subprocesses.
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          test "$(git -C "$GITHUB_WORKSPACE" rev-parse HEAD)" = "${{ needs.sync.outputs.commit }}"
           python3 - <<'PY'
           import base64
           import hashlib
